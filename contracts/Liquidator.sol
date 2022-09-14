@@ -15,10 +15,7 @@ import "./uniswap/IUniswapV2Factory.sol";
 import "./uniswap/IUniswapV2Router02.sol";
 import "./uniswap/IUniswapV2Callee.sol";
 import "./uniswap/IUniswapV2Pair.sol";
-import "./uniswap/IWETH.sol";
-
-import "hardhat/console.sol";
-
+import "./uniswap/IWETH.sol"; 
 
 contract Liquidator is IUniswapV2Callee {
 
@@ -85,7 +82,7 @@ contract Liquidator is IUniswapV2Callee {
      * @param _repayCToken (address): a CToken for which the user is in debt
      * @param _seizeCToken (address): a CToken for which the user has a supply balance
      */
-    function liquidate(address _borrower, address _repayCToken, address _seizeCToken) public {
+	 function liquidate(address _borrower, address _repayCToken, address _seizeCToken) public {
         ( , uint liquidity, ) = comptroller.getAccountLiquidity(_borrower);
        
         if (liquidity != 0) revert("No Liquidity");
@@ -108,34 +105,34 @@ contract Liquidator is IUniswapV2Callee {
      * @param _seizeCToken (address): a CToken for which the user has a supply balance
      * @param _amount (uint): the amount (specified in units of _repayCToken.underlying) to flash loan and pay off
      */
-    function liquidateWAmount(address _borrower, address _repayCToken, address _seizeCToken, uint _amount) public {
+    function liquidateWAmount(address _borrower, address _repayCToken, address _seizeCToken, uint _amount) internal {
         address pair;
-        address r;
+        address repayUnderlying;
       
         if (_repayCToken == _seizeCToken || _seizeCToken == CETH) {
             if(_repayCToken != CETH){
-            r = CErc20Storage(_repayCToken).underlying();
-            pair = UniswapV2Library.pairFor(FACTORY, r, WETH);
+            repayUnderlying = CErc20Storage(_repayCToken).underlying();
+            pair = UniswapV2Library.pairFor(FACTORY, repayUnderlying, WETH);
             }
             else
             liquidationWithFundsInContract(_borrower, _amount);
         }
         else if (_repayCToken == CETH) {
-            r = WETH;
+            repayUnderlying = WETH;
             pair = UniswapV2Library.pairFor(FACTORY, WETH, CErc20Storage(_seizeCToken).underlying());
         }
         else {
-            r = CErc20Storage(_repayCToken).underlying();
+            repayUnderlying = CErc20Storage(_repayCToken).underlying();
             uint maxBorrow;
-            (maxBorrow, , pair) = UniswapV2Library.getReservesWithPair(FACTORY, r, CErc20Storage(_seizeCToken).underlying());
+            (maxBorrow, , pair) = UniswapV2Library.getReservesWithPair(FACTORY, repayUnderlying, CErc20Storage(_seizeCToken).underlying());
 
             if (_amount * 100000 > maxBorrow * SLIPPAGE_THRESHOLD_FACT) 
-            pair = IUniswapV2Factory(FACTORY).getPair(r, WETH);
+            pair = IUniswapV2Factory(FACTORY).getPair(repayUnderlying, WETH);
         }
         // Initiate flash swap
         bytes memory data = abi.encode(_borrower, _repayCToken, _seizeCToken);
-        uint amount0 = IUniswapV2Pair(pair).token0() == r ? _amount : 0;
-        uint amount1 = IUniswapV2Pair(pair).token1() == r ? _amount : 0;
+        uint amount0 = IUniswapV2Pair(pair).token0() == repayUnderlying ? _amount : 0;
+        uint amount1 = IUniswapV2Pair(pair).token1() == repayUnderlying ? _amount : 0;
 
         IUniswapV2Pair(pair).swap(amount0, amount1, address(this), data);
     }
@@ -165,7 +162,6 @@ contract Liquidator is IUniswapV2Callee {
         }
 
         if (repayCToken == CETH) {
-            console.log("Here3");
             uint amount = amount0 != 0 ? amount0 : amount1;
             address estuary = amount0 != 0 ? token1 : token0;
             liquidationCaseTwo(borrower, repayCToken, seizeCToken, estuary, amount);
@@ -173,10 +169,8 @@ contract Liquidator is IUniswapV2Callee {
         }
 
         if (seizeCToken == CETH) {
-            console.log("Here3");
             uint amount = amount0 != 0 ? amount0 : amount1;
             address source = amount0 != 0 ? token0 : token1;
-            console.log("Here4");
             liquidationCaseThree(borrower, repayCToken, seizeCToken, source, amount);
             return;
         }
@@ -194,41 +188,47 @@ contract Liquidator is IUniswapV2Callee {
             estuary = token0;
         }
         liquidationCaseFour(borrower, repayCToken, seizeCToken, estuary, source, amount);
-
-        // if(IERC20(seizeUToken).balanceOf(address(this)) > 0)
-        // IERC20(seizeUToken).safeTransfer(recipient, IERC20(seizeUToken).balanceOf(address(this)));
     }
 
-    function liquidationCaseOne(address borrower, address repayCToken, address seizeCToken, 
-    address estuary, uint amount) internal{
-        
-            // Perform the liquidation
-            if(repayCToken == CETH)
-            // Convert WETH to ETH
-            IWETH(WETH).withdraw(amount);
-
-            if(seizeCToken != CETH)
-            IERC20(estuary).safeApprove(repayCToken, amount);
-          
-            require(CErc20(repayCToken).liquidateBorrow(borrower, amount, seizeCToken) == 0, "liquidation failed");
-
-            // Redeem cTokens for underlying ERC20
-            CErc20(seizeCToken).redeem(IERC20(seizeCToken).balanceOf(address(this)));
-            uint seizeAmount = IERC20(CErc20Storage(seizeCToken).underlying()).balanceOf(address(this));
-
-            // Compute debt and pay back pair
-            IERC20(estuary).transfer(msg.sender, (amount * 1000 / 997) + 1);
-            address seizeU = CErc20Storage(seizeCToken).underlying();
+    function liquidationCaseOne(
+        address borrower, 
+        address repayCToken, 
+        address seizeCToken, 
+        address estuary, 
+        uint amount
+    ) internal{
             
-            uint profit = IERC20(seizeU).balanceOf(address(this));
-            withdraw(seizeU);
+        if(repayCToken == CETH)
+        // Convert WETH to ETH
+        IWETH(WETH).withdraw(amount);
 
-            emit Liquidation(borrower, repayCToken, seizeCToken, amount, seizeAmount, profit);
+        if(seizeCToken != CETH)
+        IERC20(estuary).safeApprove(repayCToken, amount);
+        // Perform the liquidation 
+        require(CErc20(repayCToken).liquidateBorrow(borrower, amount, seizeCToken) == 0, "liquidation failed");
+
+        // Redeem cTokens for underlying ERC20
+        CErc20(seizeCToken).redeem(IERC20(seizeCToken).balanceOf(address(this)));
+        uint seizeAmount = IERC20(CErc20Storage(seizeCToken).underlying()).balanceOf(address(this));
+
+        // Compute debt and pay back pair
+        IERC20(estuary).transfer(msg.sender, (amount * 1000 / 997) + 1);
+        address seizeU = CErc20Storage(seizeCToken).underlying();
+            
+        uint profit = IERC20(seizeU).balanceOf(address(this));
+        withdraw(seizeU);
+
+        emit Liquidation(borrower, repayCToken, seizeCToken, amount, seizeAmount, profit);
   
     }
 
-    function liquidationCaseTwo(address borrower, address repayCToken, address seizeCToken, 
-    address estuary, uint amount) internal {
+    function liquidationCaseTwo(
+        address borrower, 
+        address repayCToken, 
+        address seizeCToken, 
+        address estuary, 
+        uint amount
+    ) internal {
         // Convert WETH to ETH
         IWETH(WETH).withdraw(amount);
 
@@ -237,11 +237,11 @@ contract Liquidator is IUniswapV2Callee {
 
         // Redeem cTokens for underlying ERC20
         CErc20(seizeCToken).redeem(IERC20(seizeCToken).balanceOf(address(this)));
-        // address tokenU = CErc20Storage(seizeCToken).underlying();
         uint seizeAmount = IERC20(CErc20Storage(seizeCToken).underlying()).balanceOf(address(this));
           
         // Compute debt and pay back pair
         (uint reserveOut, uint reserveIn) = UniswapV2Library.getReserves(FACTORY, WETH, estuary);
+      
         IERC20(estuary).transfer(msg.sender, UniswapV2Library.getAmountIn(amount, reserveIn, reserveOut));
 
         address seizeU = CErc20Storage(seizeCToken).underlying();
@@ -251,11 +251,15 @@ contract Liquidator is IUniswapV2Callee {
         emit Liquidation(borrower, repayCToken, seizeCToken, amount, seizeAmount, profit);
     }
 
-    function liquidationCaseThree(address borrower, address repayCToken, address seizeCToken, 
-    address source, uint amount) internal {
+    function liquidationCaseThree(
+        address borrower, 
+        address repayCToken, 
+        address seizeCToken, 
+        address source, 
+        uint amount
+    ) internal {
         // Perform the liquidation
         IERC20(source).safeApprove(repayCToken, amount);
-        
         require(CErc20(repayCToken).liquidateBorrow(borrower, amount, seizeCToken) == 0,"liquidation failed");
          
         // Redeem cTokens for underlying ERC20 or ETH
@@ -277,8 +281,14 @@ contract Liquidator is IUniswapV2Callee {
         emit Liquidation(borrower, repayCToken, seizeCToken, amount, seizeAmount, profit);
     }
 
-    function liquidationCaseFour(address borrower, address repayCToken, address seizeCToken, 
-    address estuary, address source, uint amount) internal {
+    function liquidationCaseFour(
+        address borrower, 
+        address repayCToken, 
+        address seizeCToken, 
+        address estuary, 
+        address source, 
+        uint amount
+    ) internal {
         uint profit;
         // Perform the liquidation
         IERC20(source).safeApprove(repayCToken, amount);
@@ -287,13 +297,14 @@ contract Liquidator is IUniswapV2Callee {
         // Redeem cTokens for underlying ERC20 or ETH
         uint seized_uUnits = CErc20(seizeCToken).balanceOfUnderlying(address(this));
         CErc20(seizeCToken).redeem(IERC20(seizeCToken).balanceOf(address(this)));
+
         address seizeUToken = CErc20Storage(seizeCToken).underlying();
         uint seizeAmount = IERC20(seizeUToken).balanceOf(address(this));
 
         // Compute debt
         (uint reserveOut, uint reserveIn) = UniswapV2Library.getReserves(FACTORY, source, estuary);
         uint debt = UniswapV2Library.getAmountIn(amount, reserveIn, reserveOut);
-
+        
         if (seizeUToken == estuary) {
             // Pay back pair
             IERC20(estuary).transfer(msg.sender, debt);
@@ -324,7 +335,9 @@ contract Liquidator is IUniswapV2Callee {
 
     function liquidationWithFundsInContract(address borrower, uint amount) internal{
         uint balance = address(this).balance;
+
         require(CEther(CETH).balanceOf(address(this)) >= amount, "Insufficient LAmount");
+
         CEther(CETH).liquidateBorrow{value: amount}(borrower, CETH);
         // Redeem cTokens for underlying ERC20 or ETH
         CEther(CETH).redeem(CEther(CETH).balanceOf(address(this)));
@@ -333,7 +346,7 @@ contract Liquidator is IUniswapV2Callee {
         withdraw(ETHER);
     }
 
-    function withdraw(address _assetAddress) public {
+    function withdraw(address _assetAddress) internal {
         uint assetBalance;
         if (_assetAddress == ETHER) {
             address self = address(this);
@@ -373,6 +386,82 @@ contract Liquidator is IUniswapV2Callee {
         _actualRepayAmount
         );
         require(error == 0, "error");
-        return cTokenCollateralAmount;
+        uint underlyingConversion =  CErc20(_cTokenCollateral).exchangeRateStored();
+        
+        return (((cTokenCollateralAmount*underlyingConversion)/10**18));
+    }
+
+    function profitCalculator(
+        uint amount, 
+        address tRepay, 
+        address tSeize, 
+        address uRepay, 
+        address uSeize
+    ) public view returns(uint profit){
+        uint reserveOut;
+        uint reserveIn;
+        uint debt;
+
+        uint seizeAmountCal = amountToBeLiquidatedSieze(tRepay, tSeize, amount);
+       
+        if(uRepay == uSeize){
+            debt = (amount * 1000 / 997) + 1;
+            return seizeAmountCal-debt;
+        }
+
+        if (uRepay == CETH) {
+            (reserveOut, reserveIn) = UniswapV2Library.getReserves(FACTORY, WETH, uSeize);
+            debt =  UniswapV2Library.getAmountIn(amount, reserveIn, reserveOut);
+            return seizeAmountCal-debt;
+        }
+
+        if(uSeize == CETH){
+            (reserveOut, reserveIn) = UniswapV2Library.getReserves(FACTORY, uRepay, WETH);
+            debt = UniswapV2Library.getAmountIn(amount, reserveIn, reserveOut);
+            return seizeAmountCal-debt; 
+        }
+
+        uint underlyingPrice = priceOracle.getUnderlyingPrice(tSeize);
+
+        //if price is less than 1 dollar 
+        if(underlyingPrice <10**17){
+            underlyingPrice = underlyingPrice/10**16;
+            debt = (amount/underlyingPrice)/100;
+            return (seizeAmountCal-debt)/100;
+        }
+        else if(underlyingPrice < 10**18){
+            underlyingPrice = underlyingPrice/10**17;
+            debt = (amount/underlyingPrice)/10;
+            return (seizeAmountCal-debt)/10;
+        }
+        
+        debt = amount/(priceOracle.getUnderlyingPrice(tSeize)/10**18);
+        
+        return seizeAmountCal-debt;
+
+    }
+
+    function profitCalculatorHelper(uint amount, address repay, address seize) 
+    public 
+    view 
+    returns(uint,uint){
+        uint reserveOut;
+        uint reserveIn;
+        uint debt;
+
+        if (repay == CETH){
+            (reserveOut, reserveIn) = UniswapV2Library.getReserves(FACTORY, WETH, seize);
+            debt =  UniswapV2Library.getAmountIn(amount, reserveIn, reserveOut);
+        }
+        else {
+            (reserveOut, reserveIn) = UniswapV2Library.getReserves(FACTORY, repay, WETH);
+            debt = UniswapV2Library.getAmountIn(amount, reserveIn, reserveOut);
+        }
+          
+        uint underlyingPrice = priceOracle.getUnderlyingPrice(seize);
+        return (debt,underlyingPrice);
+       
     }
 }
+
+
